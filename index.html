@@ -96,7 +96,7 @@
     const redirectUri = window.location.origin + window.location.pathname;
 
     // Keep the token in localStorage so reloads can skip the popup
-    const PERSIST_SESSION = false;
+    const PERSIST_SESSION = true;
 
     // Try to open the popup on load. Browsers often block popups that
     // are not started by a click; if so, the sign-in button appears.
