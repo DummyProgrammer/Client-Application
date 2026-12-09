@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Genesys OAuth Test Widget</title>
+    <title>Genesys PKCE Test Widget</title>
 
     <!-- Genesys Cloud Platform Client SDK -->
     <script src="https://sdk-cdn.mypurecloud.com/javascript/latest/purecloud-platform-client-v2.min.js"></script>
@@ -53,7 +53,7 @@
 
 <div class="container">
 
-    <h3>Genesys OAuth Test</h3>
+    <h3>Genesys PKCE Test</h3>
 
     <!-- Authentication -->
     <div class="section">
@@ -85,13 +85,15 @@
     // Configuration
     // ============================================================
 
-    const clientId = '9d9b5378-2f8f-4196-b1fb-43634adb2736';
+    // Must be an OAuth client of type "Code Authorization" with PKCE
+    // enabled in Genesys Cloud (Admin > Integrations > OAuth).
+    // An old Implicit-grant client will NOT work here.
+    const clientId = 'a26c23fd-76e6-4f35-91be-2758ee0e664f';
 
     const redirectUri = window.location.origin + window.location.pathname;
 
     // Safety net: max automatic attempts per browser tab session.
-    // Prevents an endless redirect loop if something is misconfigured
-    // (e.g. redirect URI not registered on the OAuth client).
+    // Prevents an endless redirect loop if something is misconfigured.
     const MAX_AUTO_ATTEMPTS = 2;
     const ATTEMPT_KEY = 'genesysAuthAttempts';
 
@@ -108,7 +110,7 @@
 
     // Persist the token so a page reload reuses the session
     // instead of redirecting to Genesys again.
-    //client.setPersistSettings(true, 'genesys_oauth_test');
+    //client.setPersistSettings(true, 'genesys_pkce_test');
 
 
     // ============================================================
@@ -122,10 +124,10 @@
     // UI elements
     // ============================================================
 
-    const loginRetryButton = document.getElementById('retryButton');
-    const presenceButton   = document.getElementById('presenceButton');
-    const statusEl         = document.getElementById('status');
-    const presenceEl       = document.getElementById('presence');
+    const retryButton    = document.getElementById('retryButton');
+    const presenceButton = document.getElementById('presenceButton');
+    const statusEl       = document.getElementById('status');
+    const presenceEl     = document.getElementById('presence');
 
 
     // ============================================================
@@ -159,12 +161,12 @@
 
 
     // ============================================================
-    // Authenticate
+    // Authenticate (Authorization Code Grant with PKCE)
     // ============================================================
 
     async function authenticate() {
 
-        loginRetryButton.hidden = true;
+        retryButton.hidden = true;
 
         setStatus(statusEl, 'Authenticating with Genesys...');
 
@@ -175,34 +177,29 @@
 
             // Three possible outcomes:
             //  1. A persisted/valid token exists -> resolves immediately.
-            //  2. We just came back from Genesys (token in URL hash)
-            //     -> the SDK parses it and resolves.
-            //  3. Neither -> the SDK redirects the browser to the
-            //     Genesys login page (this promise never resolves).
-            await client.loginImplicitGrant(
+            //  2. We just came back from Genesys (?code=... in the URL)
+            //     -> the SDK exchanges the code + code_verifier for a
+            //        token and resolves.
+            //  3. Neither -> the SDK generates the code verifier/challenge
+            //     and redirects to the Genesys login page (this promise
+            //     never resolves).
+            await client.loginPKCEGrant(
                 clientId,
                 redirectUri,
                 {
                     state: '',
                     provider: '',
-                    org: '',
-                    authPopupConfiguration: {
-                        usePopup: false
-                    }
+                    org: ''
                 }
             );
 
             console.log('Access token:', client.authData.accessToken);
 
-            // Success: reset the loop guard and clean the token out of the URL
+            // Success: reset the loop guard and remove ?code=... from the URL
             setAttempts(0);
 
-            if (window.location.hash) {
-                history.replaceState(
-                    null,
-                    '',
-                    window.location.pathname + window.location.search
-                );
+            if (window.location.search || window.location.hash) {
+                history.replaceState(null, '', window.location.pathname);
             }
 
             setStatus(statusEl, 'Authenticated successfully!', 'success');
@@ -223,7 +220,7 @@
 
             setStatus(presenceEl, 'Authenticate first.');
 
-            loginRetryButton.hidden = false;
+            retryButton.hidden = false;
 
         }
 
@@ -292,7 +289,7 @@
     // Event handlers
     // ============================================================
 
-    loginRetryButton.addEventListener('click', () => {
+    retryButton.addEventListener('click', () => {
         setAttempts(0);
         authenticate();
     });
@@ -306,9 +303,10 @@
 
     window.addEventListener('load', () => {
 
-        // Returning from Genesys: the URL hash carries the token (or an error)
+        // Returning from Genesys: PKCE puts the code (or an error)
+        // in the query string, not the hash.
         const returningFromLogin =
-            /access_token=|error=/.test(window.location.hash);
+            /[?&](code|error)=/.test(window.location.search);
 
         if (!returningFromLogin && getAttempts() >= MAX_AUTO_ATTEMPTS) {
 
@@ -325,7 +323,7 @@
 
             setStatus(presenceEl, 'Authenticate first.');
 
-            loginRetryButton.hidden = false;
+            retryButton.hidden = false;
 
             return;
         }
