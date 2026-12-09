@@ -3,13 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Genesys PKCE Popup Test Widget</title>
+    <title>Genesys OAuth Test Widget</title>
 
-    <!--
-        Popup authentication needs SDK 258.2.0 or newer.
-        Use a pinned version, not "latest" (Genesys advises against it).
-    -->
-    <script src="https://sdk-cdn.mypurecloud.com/javascript/263.2.0/purecloud-platform-client-v2.min.js"></script>
+    <!-- Genesys Cloud Platform Client SDK -->
+    <script src="https://sdk-cdn.mypurecloud.com/javascript/latest/purecloud-platform-client-v2.min.js"></script>
 
     <style>
         body {
@@ -56,15 +53,15 @@
 
 <div class="container">
 
-    <h3>Genesys PKCE Popup Test</h3>
+    <h3>Genesys OAuth Test</h3>
 
     <!-- Authentication -->
     <div class="section">
         <div id="status">Starting authentication...</div>
 
-        <!-- Shown when the popup was blocked, closed, or timed out -->
-        <button id="loginButton" hidden style="margin-top: 10px;">
-            Sign in with Genesys
+        <!-- Only shown if automatic authentication fails -->
+        <button id="retryButton" hidden style="margin-top: 10px;">
+            Retry authentication
         </button>
     </div>
 
@@ -88,261 +85,254 @@
     // Configuration
     // ============================================================
 
-    const clientId = 'a26c23fd-76e6-4f35-91be-2758ee0e664f';
+    const clientId = '9d9b5378-2f8f-4196-b1fb-43634adb2736';
 
-    // This same page is both the app and the popup landing page.
-    // This exact URL must be listed under Authorized redirect URIs
-    // on the OAuth client.
     const redirectUri = window.location.origin + window.location.pathname;
 
-    // Keep the token in localStorage so reloads can skip the popup
-    const PERSIST_SESSION = true;
-
-    // Try to open the popup on load. Browsers often block popups that
-    // are not started by a click; if so, the sign-in button appears.
-    const AUTO_LOGIN_ON_LOAD = true;
+    // Safety net: max automatic attempts per browser tab session.
+    // Prevents an endless redirect loop if something is misconfigured
+    // (e.g. redirect URI not registered on the OAuth client).
+    const MAX_AUTO_ATTEMPTS = 2;
+    const ATTEMPT_KEY = 'genesysAuthAttempts';
 
 
     // ============================================================
-    // Popup landing mode
+    // Genesys Platform Client
     // ============================================================
-    // When Genesys redirects the popup back to this page, hand the
-    // result to the window that opened it (the SDK listens for this
-    // message), then close the popup.
 
-    const isAuthRedirect = /[?&](code|error)=/.test(window.location.search);
+    const platformClient = require('platformClient');
+    const client = platformClient.ApiClient.instance;
 
-    if (window.opener && isAuthRedirect) {
+    // US West 2
+    client.setEnvironment(platformClient.PureCloudRegionHosts.us_west_2);
 
-        document.addEventListener('DOMContentLoaded', () => {
-            document.body.innerHTML =
-                '<p style="font-family: Arial, sans-serif; padding: 16px;">' +
-                'Completing sign-in...</p>';
-        });
+    // Persist the token so a page reload reuses the session
+    // instead of redirecting to Genesys again.
+    //client.setPersistSettings(true, 'genesys_oauth_test');
 
-        window.opener.postMessage(
-            {
-                name: 'gc_auth_popup',
-                type: 'message',
-                hash: window.location.hash,
-                search: window.location.search
-            },
-            window.location.origin
-        );
 
-        // The SDK may close the popup itself; this is a fallback.
-        setTimeout(() => window.close(), 1500);
+    // ============================================================
+    // API instances
+    // ============================================================
 
-    } else {
+    const usersApi = new platformClient.UsersApi();
 
-        startApp();
 
+    // ============================================================
+    // UI elements
+    // ============================================================
+
+    const loginRetryButton = document.getElementById('retryButton');
+    const presenceButton   = document.getElementById('presenceButton');
+    const statusEl         = document.getElementById('status');
+    const presenceEl       = document.getElementById('presence');
+
+
+    // ============================================================
+    // Helpers
+    // ============================================================
+
+    function setStatus(element, message, type) {
+        element.textContent = message;
+        element.className = type || '';
+    }
+
+    function getAttempts() {
+        try {
+            return parseInt(sessionStorage.getItem(ATTEMPT_KEY) || '0', 10);
+        } catch (e) {
+            return 0;
+        }
+    }
+
+    function setAttempts(value) {
+        try {
+            sessionStorage.setItem(ATTEMPT_KEY, String(value));
+        } catch (e) { /* storage unavailable, ignore */ }
+    }
+
+    function formatError(error) {
+        if (!error) return 'Unknown error';
+        if (typeof error === 'string') return error;
+        return JSON.stringify(error, Object.getOwnPropertyNames(error), 2);
     }
 
 
     // ============================================================
-    // Main app
+    // Authenticate
     // ============================================================
 
-    function startApp() {
+    async function authenticate() {
 
-        // --------------------------------------------------------
-        // Genesys Platform Client
-        // --------------------------------------------------------
+        loginRetryButton.hidden = true;
 
-        const platformClient = require('platformClient');
-        const client = platformClient.ApiClient.instance;
+        setStatus(statusEl, 'Authenticating with Genesys...');
 
-        // US West 2
-        client.setEnvironment(platformClient.PureCloudRegionHosts.us_west_2);
+        // Count this attempt BEFORE we possibly get redirected away.
+        setAttempts(getAttempts() + 1);
 
-        if (PERSIST_SESSION) {
-            client.setPersistSettings(true, 'genesys_pkce_popup_test');
-        }
+        try {
 
-        // Use a popup instead of redirecting this page/iframe
-        client.updateAuthPopupConfiguration({
-            usePopup: true,
-            popupTimeout: 60000
-        });
-
-        const usersApi = new platformClient.UsersApi();
-
-
-        // --------------------------------------------------------
-        // UI elements
-        // --------------------------------------------------------
-
-        const loginButton    = document.getElementById('loginButton');
-        const presenceButton = document.getElementById('presenceButton');
-        const statusEl       = document.getElementById('status');
-        const presenceEl     = document.getElementById('presence');
-
-
-        // --------------------------------------------------------
-        // Helpers
-        // --------------------------------------------------------
-
-        function setStatus(element, message, type) {
-            element.textContent = message;
-            element.className = type || '';
-        }
-
-        function formatError(error) {
-            if (!error) return 'Unknown error';
-            if (typeof error === 'string') return error;
-            return JSON.stringify(error, Object.getOwnPropertyNames(error), 2);
-        }
-
-
-        // --------------------------------------------------------
-        // Popup progress updates
-        // --------------------------------------------------------
-
-        client.onAuthPopupStatus = (popupStatus, msg, identifier) => {
-
-            console.log(
-                `Auth popup status: status=${popupStatus}, msg=${msg}, identifier=${identifier}`
+            // Three possible outcomes:
+            //  1. A persisted/valid token exists -> resolves immediately.
+            //  2. We just came back from Genesys (token in URL hash)
+            //     -> the SDK parses it and resolves.
+            //  3. Neither -> the SDK redirects the browser to the
+            //     Genesys login page (this promise never resolves).
+            await client.loginImplicitGrant(
+                clientId,
+                redirectUri,
+                {
+                    state: '',
+                    provider: '',
+                    org: '',
+                    authPopupConfiguration: {
+                        usePopup: false
+                    }
+                }
             );
+
+            console.log('Access token:', client.authData.accessToken);
+
+            // Success: reset the loop guard and clean the token out of the URL
+            setAttempts(0);
+
+            if (window.location.hash) {
+                history.replaceState(
+                    null,
+                    '',
+                    window.location.pathname + window.location.search
+                );
+            }
+
+            setStatus(statusEl, 'Authenticated successfully!', 'success');
+
+            presenceButton.disabled = false;
+
+            await getPresence();
+
+        } catch (error) {
+
+            console.error('Genesys authentication failed:', error);
 
             setStatus(
                 statusEl,
-                'Authentication popup: ' + popupStatus +
-                (msg ? '\n' + msg : '')
+                'Authentication failed:\n\n' + formatError(error),
+                'error'
             );
 
-        };
+            setStatus(presenceEl, 'Authenticate first.');
 
+            loginRetryButton.hidden = false;
 
-        // --------------------------------------------------------
-        // Authenticate (PKCE, popup)
-        // --------------------------------------------------------
-
-        async function authenticate() {
-
-            loginButton.hidden = true;
-
-            setStatus(statusEl, 'Authenticating with Genesys...');
-
-            try {
-
-                // Resolves when:
-                //  1. a valid persisted token exists (no popup), or
-                //  2. the popup login finishes and the code is exchanged.
-                await client.loginPKCEGrant(
-                    clientId,
-                    redirectUri,
-                    { state: '' }
-                );
-
-                console.log('Access token:', client.authData.accessToken);
-
-                setStatus(statusEl, 'Authenticated successfully!', 'success');
-
-                presenceButton.disabled = false;
-
-                await getPresence();
-
-            } catch (error) {
-
-                console.error('Genesys authentication failed:', error);
-
-                setStatus(
-                    statusEl,
-                    'Authentication failed (popup blocked, closed, or timed out?):\n\n' +
-                    formatError(error),
-                    'error'
-                );
-
-                setStatus(presenceEl, 'Authenticate first.');
-
-                loginButton.hidden = false;
-
-            }
-
-        }
-
-
-        // --------------------------------------------------------
-        // Get Current User Presence
-        // --------------------------------------------------------
-
-        async function getPresence() {
-
-            setStatus(presenceEl, 'Getting current user presence...');
-
-            try {
-
-                // GET /api/v2/users/me?expand=presence
-                const userMe = await usersApi.getUsersMe({
-                    expand: ['presence']
-                });
-
-                console.log('Users/me response:', userMe);
-
-                if (userMe.presence) {
-
-                    setStatus(
-                        presenceEl,
-                        JSON.stringify(
-                            {
-                                userId: userMe.id,
-                                userName: userMe.name,
-                                presence: userMe.presence
-                            },
-                            null,
-                            2
-                        ),
-                        'success'
-                    );
-
-                } else {
-
-                    setStatus(
-                        presenceEl,
-                        'API call succeeded, but no presence object was returned.\n\n' +
-                        JSON.stringify(userMe, null, 2)
-                    );
-
-                }
-
-            } catch (error) {
-
-                console.error('Presence API failed:', error);
-
-                setStatus(
-                    presenceEl,
-                    'Presence API request failed:\n\n' + formatError(error),
-                    'error'
-                );
-
-            }
-
-        }
-
-
-        // --------------------------------------------------------
-        // Event handlers
-        // --------------------------------------------------------
-
-        // A click is a user gesture, so the browser allows this popup
-        loginButton.addEventListener('click', authenticate);
-
-        presenceButton.addEventListener('click', getPresence);
-
-
-        // --------------------------------------------------------
-        // Auto-start on page load
-        // --------------------------------------------------------
-
-        if (AUTO_LOGIN_ON_LOAD) {
-            authenticate();
-        } else {
-            setStatus(statusEl, 'Not authenticated');
-            loginButton.hidden = false;
         }
 
     }
+
+
+    // ============================================================
+    // Get Current User Presence
+    // ============================================================
+
+    async function getPresence() {
+
+        setStatus(presenceEl, 'Getting current user presence...');
+
+        try {
+
+            // GET /api/v2/users/me?expand=presence
+            const userMe = await usersApi.getUsersMe({
+                expand: ['presence']
+            });
+
+            console.log('Users/me response:', userMe);
+
+            if (userMe.presence) {
+
+                setStatus(
+                    presenceEl,
+                    JSON.stringify(
+                        {
+                            userId: userMe.id,
+                            userName: userMe.name,
+                            presence: userMe.presence
+                        },
+                        null,
+                        2
+                    ),
+                    'success'
+                );
+
+            } else {
+
+                setStatus(
+                    presenceEl,
+                    'API call succeeded, but no presence object was returned.\n\n' +
+                    JSON.stringify(userMe, null, 2)
+                );
+
+            }
+
+        } catch (error) {
+
+            console.error('Presence API failed:', error);
+
+            setStatus(
+                presenceEl,
+                'Presence API request failed:\n\n' + formatError(error),
+                'error'
+            );
+
+        }
+
+    }
+
+
+    // ============================================================
+    // Event handlers
+    // ============================================================
+
+    loginRetryButton.addEventListener('click', () => {
+        setAttempts(0);
+        authenticate();
+    });
+
+    presenceButton.addEventListener('click', getPresence);
+
+
+    // ============================================================
+    // Auto-start on page load
+    // ============================================================
+
+    window.addEventListener('load', () => {
+
+        // Returning from Genesys: the URL hash carries the token (or an error)
+        const returningFromLogin =
+            /access_token=|error=/.test(window.location.hash);
+
+        if (!returningFromLogin && getAttempts() >= MAX_AUTO_ATTEMPTS) {
+
+            setStatus(
+                statusEl,
+                'Automatic authentication stopped after ' +
+                MAX_AUTO_ATTEMPTS +
+                ' attempts without success.\n' +
+                'Check that this exact URL is registered as an Authorized ' +
+                'Redirect URI on your OAuth client:\n\n' +
+                redirectUri,
+                'error'
+            );
+
+            setStatus(presenceEl, 'Authenticate first.');
+
+            loginRetryButton.hidden = false;
+
+            return;
+        }
+
+        authenticate();
+
+    });
 
 </script>
 
